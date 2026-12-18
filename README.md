@@ -19,7 +19,7 @@ Wi-Fiの端末間通信が制限されている場合は接続できません。
 1. サイトのファイルを公開リポジトリの `main` ブランチに配置します。
 2. リポジトリの **Settings → Pages** で **Deploy from a branch** を選び、`main` と `/ (root)` を指定して保存します。
 3. Pagesに表示されたHTTPS URLを開きます。
-
+<!-- Trigger GitHub Pages deployment -->
 ローカルで試すときは、このディレクトリで `python3 -m http.server 8000` を実行し、同じ端末で `http://localhost:8000/` を開きます。複数端末ではGitHub PagesのHTTPS URLを使用してください。
 
 
