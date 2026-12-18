@@ -22,4 +22,6 @@ Wi-Fiの端末間通信が制限されている場合は接続できません。
 
 ローカルで試すときは、このディレクトリで `python3 -m http.server 8000` を実行し、同じ端末で `http://localhost:8000/` を開きます。複数端末ではGitHub PagesのHTTPS URLを使用してください。
 
+
+
 盤面操作の参考にしたサイトは[アルカンパズル](https://koichem.github.io/AlkanePuzzle/)です。
