@@ -1,0 +1,527 @@
+import { bank, equivalent, formula, graph, normalizeFormula } from './chemistry.js';
+import { button, diagram, editor, element } from './board.js';
+import { decode, encode, inviteCode, newPeer, receive, send, signal } from './lan.js';
+
+const byId = id => document.getElementById(id);
+const home = byId('home');
+const lobby = byId('lobby');
+const match = byId('match');
+const parts = [home, lobby, match];
+const typeLabels = { formula: '分子式を当てる', build: '名前から構造を作る' };
+const back = () => { location.href = location.pathname; };
+const homeLink = () => button('ホームに戻る', back);
+function show(section, ...children) {
+  if (children.length) section.replaceChildren(...children);
+  for (const part of parts) part.hidden = part !== section;
+}
+function title(heading, detail, ...controls) {
+  const header = element('div', undefined, 'section-head');
+  const copy = element('div');
+  copy.append(element('h1', heading), element('p', detail));
+  header.append(copy, ...controls);
+  return header;
+}
+function card(heading) {
+  const block = element('section', undefined, 'card');
+  block.append(element('h2', heading));
+  return block;
+}
+function codeField(label, text, editable = false) {
+  const wrapper = element('label', label);
+  const field = element('textarea');
+  field.rows = 2;
+  field.readOnly = !editable;
+  field.value = text;
+  wrapper.append(field);
+  return { wrapper, field };
+}
+function copyAction(field, text) {
+  return button(text, async event => {
+    const control = event.currentTarget;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      control.textContent = 'コピーしました';
+    } catch {
+      field.focus();
+      field.select();
+      control.textContent = '選択済み・手動でコピー';
+    }
+  });
+}
+function status(text, className = 'muted') {
+  const note = element('p', text, className);
+  note.setAttribute('role', 'status');
+  return note;
+}
+
+const hero = diagram(bank.find(item => item.name === 'メチルシクロヘキサン'));
+hero.style.maxWidth = '';
+byId('hero-molecule').append(hero);
+
+function rankTable(rows, ownId) {
+  if (!rows.length) return element('p', '参加者が接続するとここに表示されます。', 'muted');
+  const table = element('table', undefined, 'rank');
+  const header = table.createTHead().insertRow();
+  for (const label of ['順位', 'プレイヤー', '正解', '得点']) {
+    const cell = element('th', label);
+    cell.scope = 'col';
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  let rank = 1;
+  rows.forEach((entry, index) => {
+    const prior = rows[index - 1];
+    if (prior && (prior.score !== entry.score || prior.correct !== entry.correct)) rank = index + 1;
+    const row = body.insertRow();
+    row.insertCell().textContent = rank;
+    row.insertCell().textContent = entry.name + (entry.id === ownId ? '（自分）' : '') + (entry.online ? '' : '（切断）');
+    row.insertCell().textContent = entry.correct + '問';
+    row.insertCell().textContent = entry.score + '点';
+  });
+  return table;
+}
+
+let clock = null;
+function stopClock() {
+  clearInterval(clock);
+  clock = null;
+}
+
+function startClock(label, progress, getRemaining) {
+  stopClock();
+  function refresh() {
+    const remaining = getRemaining();
+    label.textContent = `残り ${Math.ceil(remaining / 1000)}秒`;
+    label.classList.toggle('urgent', remaining <= 10000);
+    progress.value = remaining;
+  }
+  refresh();
+  clock = setInterval(refresh, 150);
+}
+
+function hostGame(roundCount, seconds, mode) {
+  const players = new Map();
+  const invites = new Map();
+  const questions = [...bank];
+  for (let i = questions.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [questions[i], questions[j]] = [questions[j], questions[i]];
+  }
+  let phase = 'lobby';
+  let round = -1;
+  let endAt = 0;
+  let deadline = null;
+  let nextTimer = null;
+  let slots;
+  let dashboard;
+  let start;
+  let add;
+  const duration = seconds * 1000;
+  const online = () => [...players.values()].filter(player => player.online);
+  const standings = () => [...players.values()]
+    .map(({ id, name, score, correct, online }) => ({ id, name, score, correct, online }))
+    .sort((a, b) => b.score - a.score || b.correct - a.correct || a.name.localeCompare(b.name, 'ja'));
+  const roundType = () => mode === 'mixed' ? (round % 2 === 0 ? 'formula' : 'build') : mode;
+  const remaining = () => Math.max(0, endAt - Date.now());
+  const solution = () => ({ ...questions[round], formula: formula(questions[round]) });
+
+  function snapshot(player) {
+    return {
+      kind: 'state', phase, round, roundCount, mode: roundType(), duration, remaining: remaining(), rows: standings(),
+      solved: player.solved, reveal: phase === 'review' || phase === 'final' ? solution() : null,
+    };
+  }
+  function broadcast() {
+    for (const player of online()) send(player.channel, snapshot(player));
+  }
+
+  function updateLobby() {
+    if (phase !== 'lobby') return;
+    dashboard.replaceChildren(element('h2', `接続済み ${online().length}人`), rankTable(standings()));
+    start.disabled = !online().length;
+    add.disabled = invites.size >= 20;
+  }
+
+  function updateMatch() {
+    if (phase !== 'play') return;
+    const rankings = byId('host-ranks');
+    const tally = byId('host-tally');
+    rankings.replaceChildren(rankTable(standings()));
+    tally.textContent = `正解 ${online().filter(player => player.solved).length} / ${online().length}人`;
+  }
+
+  function finishIfSolved() {
+    if (phase !== 'play') return;
+    if (online().length && online().every(player => player.solved)) {
+      clearTimeout(nextTimer);
+      nextTimer = setTimeout(closeRound, 450);
+    }
+  }
+
+  function addPlayer(invite, name) {
+    if (phase !== 'lobby' || players.has(invite.id)) return;
+    const player = { id: invite.id, name, channel: invite.channel, online: true, correct: 0, score: 0, solved: false, lastAttempt: 0 };
+    players.set(invite.id, player);
+    invite.block.replaceChildren(element('h3', name), element('span', '接続済み', 'chip'));
+    updateLobby();
+    broadcast();
+  }
+
+  function handleAnswer(player, message) {
+    if (phase !== 'play' || message.round !== round || remaining() === 0 || player.solved) return;
+    const now = Date.now();
+    if (now - player.lastAttempt < 220) {
+      send(player.channel, { kind: 'feedback', round, text: '少し待ってからもう一度送信してください。' });
+      return;
+    }
+    player.lastAttempt = now;
+    const question = questions[round];
+    const build = roundType() === 'build';
+    if (build && !graph(message.answer)) {
+      send(player.channel, { kind: 'feedback', round, text: 'すべての原子を結合し、原子の結合数を確認してください。' });
+      return;
+    }
+    if (build ? !equivalent(message.answer, question) : normalizeFormula(message.answer) !== formula(question)) {
+      send(player.channel, { kind: 'feedback', round, text: 'もう一度考えてみましょう。時間内は再回答できます。' });
+      return;
+    }
+    const points = 100 + Math.floor(50 * remaining() / duration);
+    player.score += points;
+    player.correct++;
+    player.solved = true;
+    send(player.channel, { kind: 'feedback', round, text: `正解！ +${points}点` });
+    updateMatch();
+    broadcast();
+    finishIfSolved();
+  }
+
+  async function addInvite() {
+    if (phase !== 'lobby' || invites.size >= 20) return;
+    const block = element('div', undefined, 'slot');
+    const note = status('参加リンクを作成中…');
+    block.append(note);
+    slots.append(block);
+    let peer;
+    const id = crypto.randomUUID();
+    try {
+      peer = newPeer();
+      const channel = peer.createDataChannel('arena');
+      const invite = { id, peer, channel, block };
+      invites.set(id, invite);
+      const remove = button('招待を取り消す', () => {
+        invites.delete(id);
+        peer.close();
+        block.remove();
+        updateLobby();
+      });
+      block.append(remove);
+      updateLobby();
+      receive(channel, message => {
+        if (message.kind === 'hello' && typeof message.name === 'string' && message.name.trim()) {
+          addPlayer(invite, message.name.trim().slice(0, 20));
+        }
+        const player = players.get(id);
+        if (player?.online && message.kind === 'answer') handleAnswer(player, message);
+      });
+      channel.addEventListener('close', () => {
+        const player = players.get(id);
+        if (player) {
+          player.online = false;
+          if (phase === 'lobby') {
+            players.delete(id);
+            invites.delete(id);
+            block.remove();
+          }
+          updateLobby();
+          updateMatch();
+          if (phase === 'review' || phase === 'final') paintResults();
+          broadcast();
+          finishIfSolved();
+        }
+      });
+      const description = await signal(peer, 'offer');
+      if (!invites.has(id) || phase !== 'lobby') return;
+      const url = new URL(location.pathname, location.origin);
+      url.hash = new URLSearchParams({ join: await encode({ id, description }) }).toString();
+      const link = codeField('参加リンク', url.href);
+      const response = codeField('参加者から届いた返信コード', '', true);
+      const apply = button('返信コードで接続', async () => {
+        apply.disabled = true;
+        note.textContent = '接続中…';
+        try {
+          const data = await decode(response.field.value.trim(), 'answer');
+          if (data.id !== id) throw new Error('この参加リンクに対応する返信コードを貼り付けてください。');
+          await peer.setRemoteDescription(data.description);
+          setTimeout(() => {
+            if (channel.readyState !== 'open' && block.isConnected && phase === 'lobby') {
+              note.textContent = '接続できませんでした。同じWi-Fiを確認し、新しい参加リンクでもう一度お試しください。';
+            }
+          }, 12000);
+        } catch (error) {
+          note.textContent = error.message;
+          apply.disabled = false;
+        }
+      }, 'primary dark');
+      note.textContent = 'リンクを参加者1人に送り、届いた返信コードを入力してください。';
+      block.replaceChildren(note, link.wrapper, copyAction(link.field, '参加リンクをコピー'), response.wrapper, apply, remove);
+    } catch (error) {
+      if (!block.isConnected) return;
+      peer?.close();
+      invites.delete(id);
+      block.replaceChildren(status(error.message, 'error'), button('閉じる', () => block.remove()));
+      updateLobby();
+    }
+  }
+
+  function showLobby() {
+    const layout = element('div', undefined, 'match-grid');
+    const contacts = card('参加者を招待');
+    contacts.append(element('p', '参加者ごとに新しいリンクを発行します。'));
+    add = button('参加リンクを発行', addInvite, 'primary');
+    slots = element('div');
+    contacts.append(add, slots);
+    dashboard = card('接続済み');
+    start = button('第1ラウンドを始める', () => {
+      if (!online().length) return;
+      for (const [id, invite] of invites) if (!players.has(id)) invite.peer.close();
+      beginRound();
+    }, 'primary dark');
+    layout.append(contacts, dashboard);
+    show(lobby, title('対戦ロビー', `ホスト画面 / 全${roundCount}ラウンド / 1問${seconds}秒`, start), layout);
+    updateLobby();
+  }
+
+  function beginRound() {
+    round++;
+    phase = 'play';
+    endAt = Date.now() + duration;
+    for (const player of players.values()) {
+      player.solved = false;
+      player.lastAttempt = 0;
+    }
+    paintRound();
+    broadcast();
+    deadline = setTimeout(closeRound, duration);
+  }
+
+  function paintRound() {
+    const timer = element('span', '', 'timer');
+    const block = card(typeLabels[roundType()]);
+    const progress = element('progress', undefined, 'progress');
+    progress.max = duration;
+    block.append(progress);
+    const prompt = element('div', undefined, 'prompt');
+    const question = questions[round];
+    if (roundType() === 'formula') {
+      prompt.append(diagram(question));
+      block.append(element('p', '炭素の残りの結合は水素で埋まります。OHの水素も数えます。', 'muted'));
+    } else {
+      prompt.append(element('div', question.name, 'prompt-name'));
+    }
+    block.append(prompt, button('このラウンドを締め切る', closeRound));
+    const ranking = card('途中経過');
+    const tally = element('p');
+    tally.id = 'host-tally';
+    const rankings = element('div');
+    rankings.id = 'host-ranks';
+    ranking.append(tally, rankings);
+    const layout = element('div', undefined, 'match-grid');
+    layout.append(block, ranking);
+    show(match, title(`ラウンド ${round + 1} / ${roundCount}`, 'ホスト画面', timer), layout);
+    startClock(timer, progress, remaining);
+    updateMatch();
+  }
+
+  function closeRound() {
+    if (phase !== 'play') return;
+    clearTimeout(deadline);
+    clearTimeout(nextTimer);
+    stopClock();
+    phase = round + 1 === roundCount ? 'final' : 'review';
+    paintResults();
+    broadcast();
+  }
+
+  function paintResults() {
+    const next = phase === 'final' ? homeLink() : button('次のラウンドへ', beginRound, 'primary');
+    showResults(snapshot({ solved: false }), null, next);
+  }
+  showLobby();
+}
+
+function showResults(state, ownId, action) {
+  stopClock();
+  const final = state.phase === 'final';
+  const ranking = card(final ? '総合ランキング' : '累計ランキング');
+  ranking.append(rankTable(state.rows, ownId));
+  const answer = card('正解');
+  const solution = state.reveal;
+  answer.append(element('p', solution.name), element('h3', chemicalText(solution.formula), 'result-title'));
+  const picture = element('div', undefined, 'prompt');
+  picture.append(diagram(solution));
+  answer.append(picture);
+  const layout = element('div', undefined, 'match-grid');
+  layout.append(ranking, answer);
+  const detail = final ? `全${state.roundCount}ラウンド終了` : `ラウンド ${state.round + 1} / ${state.roundCount}`;
+  show(match, title(final ? '総合結果' : 'ラウンド結果', detail, action), layout);
+}
+
+function chemicalText(text) {
+  return text.replace(/\d/g, number => '₀₁₂₃₄₅₆₇₈₉'[Number(number)]);
+}
+
+async function clientGame(name, code) {
+  const data = await decode(code, 'offer');
+  const peer = newPeer();
+  let channel;
+  let state;
+  let ranking;
+  let feedback;
+  let controls;
+  let clientEndAt;
+  let disconnected = false;
+  const connectionNote = status('返信コードを準備しています…');
+  const connection = card('返信コードをホストに渡す');
+  connection.append(connectionNote);
+  show(lobby, title('部屋に接続', name, homeLink()), connection);
+
+  function stopConnection() {
+    if (disconnected) return;
+    disconnected = true;
+    stopClock();
+    for (const control of controls || []) control.disabled = true;
+    const note = status('ホストとの接続が切れました。', 'error');
+    if (state?.phase === 'final' || state?.phase === 'review' || state?.phase === 'play') match.prepend(note);
+    else connectionNote.textContent = note.textContent;
+  }
+
+  peer.addEventListener('datachannel', event => {
+    channel = event.channel;
+    channel.addEventListener('open', () => send(channel, { kind: 'hello', name }));
+    channel.addEventListener('close', stopConnection);
+    receive(channel, message => {
+      if (message.kind === 'feedback' && message.round === state?.round && feedback) {
+        feedback.textContent = message.text;
+        return;
+      }
+      if (message.kind !== 'state' || !Array.isArray(message.rows)) return;
+      const changed = state?.phase !== message.phase || state?.round !== message.round;
+      state = message;
+      if (state.phase === 'lobby') {
+        show(lobby, title('対戦ロビー', `${name} / 接続済み`, homeLink()), playerLobby(state, data.id));
+        return;
+      }
+      if (state.phase === 'review' || state.phase === 'final') {
+        showResults(state, data.id, state.phase === 'final' ? homeLink() : element('span', '次のラウンドを待っています', 'chip'));
+        feedback = null;
+        return;
+      }
+      if (state.phase === 'play') {
+        if (changed) paintRound();
+        ranking.replaceChildren(rankTable(state.rows, data.id));
+        if (state.solved) for (const control of controls) control.disabled = true;
+      }
+    });
+  });
+
+  function paintRound() {
+    clientEndAt = Date.now() + state.remaining;
+    const timer = element('span', '', 'timer');
+    const entry = card(typeLabels[state.mode]);
+    entry.append(element('p', 'お題はホストの画面に表示されています。'));
+    const form = element('form');
+    const progress = element('progress', undefined, 'progress');
+    progress.max = state.duration;
+    let value;
+    if (state.mode === 'formula') {
+      const label = element('label', '分子式');
+      const input = element('input');
+      input.placeholder = '例：C4H10';
+      input.maxLength = 40;
+      input.required = true;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.setAttribute('autocapitalize', 'off');
+      label.append(input);
+      form.append(label);
+      value = () => input.value;
+    } else {
+      const board = editor();
+      form.append(board.root);
+      value = board.value;
+    }
+    const submit = element('button', '答えを送信', 'primary');
+    submit.type = 'submit';
+    feedback = status('');
+    form.append(submit, feedback);
+    controls = [...form.querySelectorAll('button[type=submit],input')];
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (state.phase !== 'play' || state.solved || disconnected) return;
+      if (Date.now() >= clientEndAt) {
+        feedback.textContent = '回答時間が終了しました。';
+        return;
+      }
+      if (!send(channel, { kind: 'answer', round: state.round, answer: value() })) stopConnection();
+    });
+    entry.append(progress, form);
+    const scores = card('途中経過');
+    ranking = element('div');
+    scores.append(ranking);
+    const layout = element('div', undefined, 'match-grid');
+    layout.append(entry, scores);
+    show(match, title(`ラウンド ${state.round + 1} / ${state.roundCount}`, name, timer), layout);
+    startClock(timer, progress, () => Math.max(0, clientEndAt - Date.now()));
+  }
+
+  try {
+    await peer.setRemoteDescription(data.description);
+    const description = await signal(peer, 'answer');
+    const field = codeField('返信コード', await encode({ id: data.id, description }));
+    connectionNote.textContent = 'ホストが返信コードを入力すると、自動で対戦ロビーに切り替わります。';
+    connection.append(field.wrapper, copyAction(field.field, '返信コードをコピー'), homeLink());
+  } catch (error) {
+    peer.close();
+    connectionNote.textContent = error.message;
+    connectionNote.classList.add('error');
+  }
+}
+
+function playerLobby(state, id) {
+  const players = card('参加者');
+  players.append(element('p', `全${state.roundCount}ラウンド。ホストが始めると問題が表示されます。`), rankTable(state.rows, id));
+  return players;
+}
+
+byId('host-form').addEventListener('submit', event => {
+  event.preventDefault();
+  hostGame(Number(byId('rounds').value), Number(byId('seconds').value), byId('mode').value);
+});
+
+const incoming = new URLSearchParams(location.hash.slice(1)).get('join');
+if (incoming) {
+  byId('invite-input').value = location.href;
+  byId('nickname').focus();
+}
+
+byId('join-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const report = byId('join-error');
+  const submit = event.target.querySelector('[type=submit]');
+  const name = byId('nickname').value.trim();
+  report.hidden = true;
+  if (!name) {
+    report.textContent = 'ニックネームを入力してください。';
+    report.hidden = false;
+    return;
+  }
+  submit.disabled = true;
+  try {
+    await clientGame(name, inviteCode(byId('invite-input').value));
+  } catch (error) {
+    report.textContent = error.message;
+    report.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+});
