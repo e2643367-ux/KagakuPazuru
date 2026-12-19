@@ -40,8 +40,6 @@ button:disabled{opacity:.53;cursor:default}
 .help{margin-top:20px;padding:16px 22px;font-size:.87rem}
 summary{cursor:pointer;font-weight:750}
 .help li{margin:8px 0}
-footer{padding:0 20px 21px;text-align:center;font-size:.78rem}
-footer a{color:var(--muted)}
 .error,.card > p.error{color:#a42c23}
 .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px;flex-wrap:wrap}
 .section-head h1{font-size:clamp(1.7rem,5vw,2.55rem)}
