@@ -48,6 +48,11 @@ summary{cursor:pointer;font-weight:750}
 .slot{margin-top:12px;padding:15px;border:1px solid var(--line);border-radius:12px;display:grid;gap:9px}
 .slot h3{font-size:1rem}
 .chip{display:inline-block;padding:5px 10px;border-radius:30px;background:#e6f0e4;color:#265b42;font-weight:800;font-size:.78rem}
+.room-invite,.manual-invite[open]{display:grid;gap:10px}
+.manual-invite{margin-top:12px}
+#manual-join label{margin-top:8px}
+.room-code{font-size:1.7rem;font-weight:850;letter-spacing:.18em;text-align:center}
+#room-code-input{text-transform:uppercase}
 .prompt{min-height:210px;display:grid;place-items:center;text-align:center;background:#e8f1e4;border-radius:16px;margin:14px 0;padding:12px}
 .prompt-name{font-size:clamp(1.55rem,5vw,3.3rem);font-weight:850;overflow-wrap:anywhere}
 .timer{font-variant-numeric:tabular-nums;font-weight:850;font-size:1.15rem;color:var(--green)}

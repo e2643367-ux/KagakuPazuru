@@ -27,14 +27,15 @@
         <button class="primary" type="submit">ホストとして始める <span aria-hidden="true">↗</span></button>
       </form>
       <form id="join-form" class="card">
-        <h2>部屋に参加する</h2><p>ホストから届いた参加リンクで接続します。</p>
+        <h2>部屋に参加する</h2><p id="join-instructions">ホストから届いた参加リンクで接続します。</p>
         <label>ニックネーム<input id="nickname" maxlength="20" placeholder="例：メチル" required></label>
-        <label>参加リンク<textarea id="invite-input" rows="2" placeholder="ここに貼り付け" required></textarea></label>
+        <label id="short-join" hidden>参加コード<input id="room-code-input" maxlength="5" placeholder="例：7K2MX" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+        <details id="manual-join"><summary>参加リンクを使う</summary><label>参加リンク<textarea id="invite-input" rows="2" placeholder="ここに貼り付け"></textarea></label></details>
         <button class="primary dark" type="submit">プレイヤーとして参加 <span aria-hidden="true">↗</span></button>
         <p id="join-error" role="alert" class="error" hidden></p>
       </form>
     </div>
-    <details class="help"><summary>遊び方・接続について</summary><ol><li>全員が同じWi-Fiに接続し、ホストの画面が見えるようにします。</li><li>ホストは参加者ごとに参加リンクを発行します。参加者は返信コードをホストに渡します。</li><li>制限時間内に回答します。正解すると100点と、早さに応じた最大50点が入ります。</li></ol><p>参加リンクと返信コードは、近くの端末への共有機能や普段使っているメッセージで交換できます。Wi-Fiが端末間通信を制限している場合は、端末間通信ができるWi-Fiに切り替えてください。</p></details>
+    <details class="help"><summary>遊び方・接続について</summary><ol><li>全員が同じWi-Fiに接続し、ホストの画面が見えるようにします。</li><li id="join-help">ホストは参加者ごとに参加リンクを発行します。参加者は返信コードをホストに渡します。</li><li>制限時間内に回答します。正解すると100点と、早さに応じた最大50点が入ります。</li></ol><p>Wi-Fiが端末間通信を制限している場合は、端末間通信ができるWi-Fiに切り替えてください。</p></details>
   </section>
   <section id="lobby" hidden></section>
   <section id="match" hidden></section>

@@ -1,5 +1,6 @@
 import { bank, equivalent, formula, graph, normalizeFormula } from './chemistry.js';
 import { button, diagram, editor, element } from './board.js';
+import { createRoom, firebaseConfigured, isRoomCode, requestJoin, roomLifetime } from './firebase-signaling.js';
 import { decode, encode, inviteCode, newPeer, receive, send, signal } from './lan.js';
 
 const byId = id => document.getElementById(id);
@@ -116,6 +117,7 @@ function hostGame(roundCount, seconds, mode) {
   let dashboard;
   let start;
   let add;
+  let stopFirebaseLobby;
   const duration = seconds * 1000;
   const online = () => [...players.values()].filter(player => player.online);
   const standings = () => [...players.values()]
@@ -162,6 +164,7 @@ function hostGame(roundCount, seconds, mode) {
     if (phase !== 'lobby' || players.has(invite.id)) return;
     const player = { id: invite.id, name, channel: invite.channel, online: true, correct: 0, score: 0, solved: false, lastAttempt: 0 };
     players.set(invite.id, player);
+    invite.onConnected?.();
     invite.block.replaceChildren(element('h3', name), element('span', '接続済み', 'chip'));
     updateLobby();
     broadcast();
@@ -195,6 +198,38 @@ function hostGame(roundCount, seconds, mode) {
     finishIfSolved();
   }
 
+  function bindInvite(id, block, name, onConnected) {
+    const peer = newPeer();
+    const channel = peer.createDataChannel('arena');
+    const invite = { id, peer, channel, block, onConnected };
+    invites.set(id, invite);
+    receive(channel, message => {
+      if (message.kind === 'hello' && typeof message.name === 'string' && message.name.trim()) {
+        addPlayer(invite, name || message.name.trim().slice(0, 20));
+      }
+      const player = players.get(id);
+      if (player?.online && message.kind === 'answer') handleAnswer(player, message);
+    });
+    channel.addEventListener('close', () => {
+      const player = players.get(id);
+      if (player) {
+        player.online = false;
+        if (phase === 'lobby') {
+          players.delete(id);
+          invites.delete(id);
+          block.remove();
+        }
+        updateLobby();
+        updateMatch();
+        if (phase === 'review' || phase === 'final') paintResults();
+        broadcast();
+        finishIfSolved();
+      }
+    });
+    updateLobby();
+    return invite;
+  }
+
   async function addInvite() {
     if (phase !== 'lobby' || invites.size >= 20) return;
     const block = element('div', undefined, 'slot');
@@ -204,10 +239,9 @@ function hostGame(roundCount, seconds, mode) {
     let peer;
     const id = crypto.randomUUID();
     try {
-      peer = newPeer();
-      const channel = peer.createDataChannel('arena');
-      const invite = { id, peer, channel, block };
-      invites.set(id, invite);
+      const invite = bindInvite(id, block);
+      const { channel } = invite;
+      peer = invite.peer;
       const remove = button('招待を取り消す', () => {
         invites.delete(id);
         peer.close();
@@ -215,30 +249,6 @@ function hostGame(roundCount, seconds, mode) {
         updateLobby();
       });
       block.append(remove);
-      updateLobby();
-      receive(channel, message => {
-        if (message.kind === 'hello' && typeof message.name === 'string' && message.name.trim()) {
-          addPlayer(invite, message.name.trim().slice(0, 20));
-        }
-        const player = players.get(id);
-        if (player?.online && message.kind === 'answer') handleAnswer(player, message);
-      });
-      channel.addEventListener('close', () => {
-        const player = players.get(id);
-        if (player) {
-          player.online = false;
-          if (phase === 'lobby') {
-            players.delete(id);
-            invites.delete(id);
-            block.remove();
-          }
-          updateLobby();
-          updateMatch();
-          if (phase === 'review' || phase === 'final') paintResults();
-          broadcast();
-          finishIfSolved();
-        }
-      });
       const description = await signal(peer, 'offer');
       if (!invites.has(id) || phase !== 'lobby') return;
       const url = new URL(location.pathname, location.origin);
@@ -273,22 +283,143 @@ function hostGame(roundCount, seconds, mode) {
     }
   }
 
+  async function showFirebaseLobby(contacts) {
+    const section = element('section', undefined, 'room-invite');
+    const note = status('参加コードを準備しています…');
+    section.append(note);
+    contacts.querySelector('h2').after(section);
+    let room;
+    try {
+      room = await createRoom();
+    } catch (error) {
+      note.textContent = error.message || '参加コードを作成できませんでした。';
+      return;
+    }
+    if (phase !== 'lobby') {
+      await room.close().catch(() => {});
+      return;
+    }
+    const code = element('input', undefined, 'room-code');
+    code.readOnly = true;
+    code.value = room.code;
+    code.setAttribute('aria-label', '参加コード');
+    note.textContent = '参加者にこのコードを伝えてください。有効期限は15分です。';
+    const requests = element('div');
+    section.append(code, copyAction(code, '参加コードをコピー'), requests);
+    const pending = new Map();
+    function discard(id) {
+      const entry = pending.get(id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pending.delete(id);
+      if (players.has(id)) return;
+      invites.get(id)?.peer.close();
+      invites.delete(id);
+      entry.block.remove();
+      updateLobby();
+    }
+    function failed(id) {
+      note.textContent = '接続できなかった参加者がいます。同じWi-Fiを確認し、もう一度参加してください。';
+      discard(id);
+      room.remove(id).catch(() => {});
+    }
+    const unwatch = room.watchMembers(members => {
+      if (phase !== 'lobby') return;
+      for (const id of pending.keys()) {
+        if (!members[id]) discard(id);
+      }
+      for (const [id, member] of Object.entries(members)) {
+        if (member.rejected || players.has(id)) continue;
+        const previous = pending.get(id);
+        if (previous) {
+          const invite = invites.get(id);
+          if (invite && member.answer && !previous.applying) {
+            previous.applying = true;
+            invite.peer.setRemoteDescription({ type: 'answer', sdp: member.answer }).catch(() => failed(id));
+          }
+          continue;
+        }
+        const name = member.name;
+        const block = element('div', undefined, 'slot');
+        const request = element('h3', name);
+        const actions = element('div', undefined, 'actions');
+        const approve = button('承認', async () => {
+          if (phase !== 'lobby') return;
+          if (invites.size >= 20) {
+            note.textContent = '接続できる参加者は最大20人です。';
+            return;
+          }
+          actions.replaceChildren(status('接続中…'));
+          try {
+            const invite = bindInvite(id, block, name, () => {
+              discard(id);
+              room.remove(id).catch(() => {});
+            });
+            const offer = await signal(invite.peer, 'offer');
+            if (!pending.has(id) || phase !== 'lobby') return;
+            await room.offer(id, offer.sdp);
+            if (pending.get(id) === entry) entry.timer = setTimeout(() => failed(id), 20000);
+          } catch {
+            failed(id);
+          }
+        }, 'primary');
+        const reject = button('拒否', async () => {
+          reject.disabled = true;
+          approve.disabled = true;
+          try {
+            await room.reject(id);
+            discard(id);
+          } catch {
+            failed(id);
+          }
+        });
+        actions.append(approve, reject);
+        block.append(request, actions);
+        const entry = { block };
+        pending.set(id, entry);
+        requests.append(block);
+      }
+    }, () => {
+      note.textContent = '参加受付サービスとの接続が切れました。';
+    });
+    const expiration = setTimeout(() => {
+      stopFirebaseLobby();
+      note.textContent = '参加コードの有効期限が切れました。';
+      code.value = '';
+    }, roomLifetime);
+    stopFirebaseLobby = () => {
+      clearTimeout(expiration);
+      unwatch();
+      for (const id of pending.keys()) discard(id);
+      room.close().catch(() => {});
+      stopFirebaseLobby = null;
+    };
+  }
+
   function showLobby() {
     const layout = element('div', undefined, 'match-grid');
     const contacts = card('参加者を招待');
-    contacts.append(element('p', '参加者ごとに新しいリンクを発行します。'));
+    if (!firebaseConfigured) contacts.append(element('p', '参加者ごとに新しいリンクを発行します。'));
     add = button('参加リンクを発行', addInvite, 'primary');
     slots = element('div');
-    contacts.append(add, slots);
+    if (firebaseConfigured) {
+      const manual = element('details', undefined, 'manual-invite');
+      manual.append(element('summary', '参加リンクで招待する'), add, slots);
+      contacts.append(manual);
+    } else {
+      contacts.append(add, slots);
+    }
     dashboard = card('接続済み');
     start = button('第1ラウンドを始める', () => {
       if (!online().length) return;
+      stopFirebaseLobby?.();
       for (const [id, invite] of invites) if (!players.has(id)) invite.peer.close();
       beginRound();
     }, 'primary dark');
     layout.append(contacts, dashboard);
     show(lobby, title('対戦ロビー', `ホスト画面 / 全${roundCount}ラウンド / 1問${seconds}秒`, start), layout);
     updateLobby();
+    if (firebaseConfigured) showFirebaseLobby(contacts);
   }
 
   function beginRound() {
@@ -370,9 +501,41 @@ function chemicalText(text) {
   return text.replace(/\d/g, number => '₀₁₂₃₄₅₆₇₈₉'[Number(number)]);
 }
 
-async function clientGame(name, code) {
-  const data = await decode(code, 'offer');
+function waitForOffer(join) {
+  return new Promise((resolve, reject) => {
+    let unwatch;
+    let settled = false;
+    const timeout = setTimeout(() => finish(null, new Error('参加受付の期限が切れました。')), roomLifetime);
+    unwatch = join.watch(member => {
+      if (!member || member.rejected) {
+        finish(null, new Error('参加が承認されなかったか、参加受付が終了しました。'));
+      } else if (member.offer) {
+        finish({ type: 'offer', sdp: member.offer });
+      }
+    }, () => finish(null, new Error('参加受付が終了しました。')));
+    if (settled) unwatch();
+    function finish(offer, error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      unwatch?.();
+      if (error) reject(error);
+      else resolve(offer);
+    }
+  });
+}
+
+async function clientGame(name, code, useFirebase = false) {
+  const data = useFirebase ? null : await decode(code, 'offer');
   const peer = newPeer();
+  let join;
+  try {
+    if (useFirebase) join = await requestJoin(code, name);
+  } catch (error) {
+    peer.close();
+    throw error;
+  }
+  const playerId = join?.id || data.id;
   let channel;
   let state;
   let ranking;
@@ -380,24 +543,30 @@ async function clientGame(name, code) {
   let controls;
   let clientEndAt;
   let disconnected = false;
-  const connectionNote = status('返信コードを準備しています…');
-  const connection = card('返信コードをホストに渡す');
+  let connectionTimer;
+  const connectionNote = status(join ? 'ホストの承認を待っています…' : '返信コードを準備しています…');
+  const connection = card(join ? '参加申請を送信しました' : '返信コードをホストに渡す');
   connection.append(connectionNote);
   show(lobby, title('部屋に接続', name, homeLink()), connection);
 
   function stopConnection() {
     if (disconnected) return;
     disconnected = true;
+    clearTimeout(connectionTimer);
     stopClock();
     for (const control of controls || []) control.disabled = true;
     const note = status('ホストとの接続が切れました。', 'error');
     if (state?.phase === 'final' || state?.phase === 'review' || state?.phase === 'play') match.prepend(note);
+    else if (state?.phase === 'lobby') lobby.prepend(note);
     else connectionNote.textContent = note.textContent;
   }
 
   peer.addEventListener('datachannel', event => {
     channel = event.channel;
-    channel.addEventListener('open', () => send(channel, { kind: 'hello', name }));
+    channel.addEventListener('open', () => {
+      clearTimeout(connectionTimer);
+      send(channel, { kind: 'hello', name });
+    });
     channel.addEventListener('close', stopConnection);
     receive(channel, message => {
       if (message.kind === 'feedback' && message.round === state?.round && feedback) {
@@ -408,17 +577,17 @@ async function clientGame(name, code) {
       const changed = state?.phase !== message.phase || state?.round !== message.round;
       state = message;
       if (state.phase === 'lobby') {
-        show(lobby, title('対戦ロビー', `${name} / 接続済み`, homeLink()), playerLobby(state, data.id));
+        show(lobby, title('対戦ロビー', `${name} / 接続済み`, homeLink()), playerLobby(state, playerId));
         return;
       }
       if (state.phase === 'review' || state.phase === 'final') {
-        showResults(state, data.id, state.phase === 'final' ? homeLink() : element('span', '次のラウンドを待っています', 'chip'));
+        showResults(state, playerId, state.phase === 'final' ? homeLink() : element('span', '次のラウンドを待っています', 'chip'));
         feedback = null;
         return;
       }
       if (state.phase === 'play') {
         if (changed) paintRound();
-        ranking.replaceChildren(rankTable(state.rows, data.id));
+        ranking.replaceChildren(rankTable(state.rows, playerId));
         if (state.solved) for (const control of controls) control.disabled = true;
       }
     });
@@ -475,13 +644,27 @@ async function clientGame(name, code) {
   }
 
   try {
-    await peer.setRemoteDescription(data.description);
+    const offer = join ? await waitForOffer(join) : data.description;
+    await peer.setRemoteDescription(offer);
     const description = await signal(peer, 'answer');
+    if (join) {
+      connectionNote.textContent = 'ホストと接続しています…';
+      connectionTimer = setTimeout(() => {
+        peer.close();
+        join.close().catch(() => {});
+        connectionNote.textContent = '接続できませんでした。同じWi-Fiを確認してから再参加してください。';
+        connectionNote.classList.add('error');
+      }, 16000);
+      await join.answer(description.sdp);
+      return;
+    }
     const field = codeField('返信コード', await encode({ id: data.id, description }));
     connectionNote.textContent = 'ホストが返信コードを入力すると、自動で対戦ロビーに切り替わります。';
     connection.append(field.wrapper, copyAction(field.field, '返信コードをコピー'), homeLink());
   } catch (error) {
+    clearTimeout(connectionTimer);
     peer.close();
+    join?.close().catch(() => {});
     connectionNote.textContent = error.message;
     connectionNote.classList.add('error');
   }
@@ -499,6 +682,18 @@ byId('host-form').addEventListener('submit', event => {
 });
 
 const incoming = new URLSearchParams(location.hash.slice(1)).get('join');
+const manualJoin = byId('manual-join');
+const shortJoin = byId('short-join');
+const useManual = !firebaseConfigured || Boolean(incoming);
+manualJoin.open = useManual;
+byId('room-code-input').disabled = !firebaseConfigured;
+shortJoin.hidden = !firebaseConfigured;
+byId('join-instructions').textContent = firebaseConfigured
+  ? 'ホストの画面にある5文字の参加コードを入力します。'
+  : 'ホストから届いた参加リンクで接続します。';
+if (firebaseConfigured) {
+  byId('join-help').textContent = '参加者は5文字のコードを入力し、ホストが参加申請を承認します。';
+}
 if (incoming) {
   byId('invite-input').value = location.href;
   byId('nickname').focus();
@@ -517,7 +712,15 @@ byId('join-form').addEventListener('submit', async event => {
   }
   submit.disabled = true;
   try {
-    await clientGame(name, inviteCode(byId('invite-input').value));
+    const quickCode = byId('room-code-input').value.trim().toUpperCase();
+    if (quickCode && firebaseConfigured) {
+      if (!isRoomCode(quickCode)) throw new Error('参加コードを英数字5文字で入力してください。');
+      await clientGame(name, quickCode, true);
+    } else {
+      const code = inviteCode(byId('invite-input').value);
+      if (!code) throw new Error(firebaseConfigured ? '5文字の参加コードを入力してください。' : '参加リンクを入力してください。');
+      await clientGame(name, code);
+    }
   } catch (error) {
     report.textContent = error.message;
     report.hidden = false;

@@ -21,3 +21,17 @@ Wi-Fiの端末間通信が制限されている場合は接続できません。
 3. Pagesに表示されたHTTPS URLを開きます。
 <!-- Trigger GitHub Pages deployment -->
 ローカルで試すときは、このディレクトリで `python3 -m http.server 8000` を実行し、同じ端末で `http://localhost:8000/` を開きます。複数端末ではGitHub PagesのHTTPS URLを使用してください。
+
+## 5文字の参加コードを有効にする
+
+Firebase未設定時は、参加リンクと返信コードによる接続が使えます。以下を設定すると、ホストが発行した英数字5文字を参加者が入力して参加申請できます。ホストの承認後は接続情報が自動で交換されます。
+
+1. [Firebase コンソール](https://console.firebase.google.com/)で、このサイト用のプロジェクトを **Spark（無料）** プランで作成します。
+2. **Authentication → Sign-in method** で **匿名** を有効にします。**Authentication → Settings → Authorized domains** に、GitHub Pagesのホスト名 `e2643367-ux.github.io` を追加します。
+3. **Realtime Database → データベースを作成** を選び、**ロックモード** で開始します。**ルール** タブで、このリポジトリの `database.rules.json` の内容を貼り付けて公開します。専用プロジェクトを使ってください。既存の別アプリとデータベースを共用する場合は、そのアプリのルールを置き換えないでください。
+4. **プロジェクトの設定 → 全般 → マイアプリ** で **ウェブアプリ（</>）** を追加します。表示されたウェブ用設定から `apiKey`、`authDomain`、`databaseURL`、`projectId`、`appId` を `firebase-config.js` に入力します。`databaseURL` が表示されなければ、Realtime Databaseのデータ画面にあるURLを使います。
+5. `firebase-config.js` を既定の公開ブランチにコミットし、GitHub Pagesの更新後に、同じWi-Fiの2台で入室を試します。
+
+`firebase-config.js` はブラウザーに配信される公開ファイルです。サービスアカウントJSON、秘密鍵、管理トークン、パスワードは配置しないでください。WebアプリのAPIキーでデータへの権限を管理せず、匿名認証とデータベースのルールで制御します。
+
+Firebaseで扱うのは、ニックネームと入室用の一時的なWebRTC接続情報です。ホストが承認した参加者とだけ接続情報を交換します。参加コードは15分で失効し、接続に使った情報は入室時に削除します。対戦開始・受付終了・ホスト切断時には部屋を削除します。対戦の回答・得点はブラウザー間で直接送ります。5文字コードの入室時にはインターネット接続が必要です。

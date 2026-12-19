@@ -1,0 +1,41 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "arenaRooms": {
+      "$code": {
+        ".read": "auth != null && data.child('host').val() === auth.uid && data.child('createdAt').val() + 900000 > now",
+        ".write": "auth != null && $code.matches(/^[A-Z0-9]{5}$/) && ((!newData.exists() && data.child('host').val() === auth.uid) || (newData.exists() && (!data.exists() || data.child('createdAt').val() + 900000 <= now) && newData.child('host').val() === auth.uid && !newData.child('members').exists()))",
+        ".validate": "newData.hasChildren(['host', 'createdAt'])",
+        "host": {
+          ".validate": "newData.isString() && (newData.val() === data.val() || newData.val() === auth.uid)"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber() && (newData.val() === data.val() || newData.val() === now)"
+        },
+        "members": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid && root.child('arenaRooms').child($code).child('createdAt').val() + 900000 > now",
+            ".write": "auth != null && root.child('arenaRooms').child($code).exists() && ((auth.uid === $uid && (!newData.exists() || (auth.uid !== root.child('arenaRooms').child($code).child('host').val() && !data.exists() && root.child('arenaRooms').child($code).child('createdAt').val() + 900000 > now && !newData.hasChild('offer') && !newData.hasChild('answer') && !newData.hasChild('rejected')))) || (auth.uid === root.child('arenaRooms').child($code).child('host').val() && data.exists() && (!newData.exists() || root.child('arenaRooms').child($code).child('createdAt').val() + 900000 > now)))",
+            ".validate": "newData.hasChild('name')",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 20 && (data.exists() ? data.val() === newData.val() : auth.uid === $uid)"
+            },
+            "offer": {
+              ".validate": "newData.isString() && newData.val().length <= 12000 && newData.val().beginsWith('v=0') && (newData.val() === data.val() || auth.uid === root.child('arenaRooms').child($code).child('host').val())"
+            },
+            "answer": {
+              ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists() && data.parent().child('offer').exists() && !data.parent().child('rejected').exists() && root.child('arenaRooms').child($code).child('createdAt').val() + 900000 > now",
+              ".validate": "newData.isString() && newData.val().length <= 12000 && newData.val().beginsWith('v=0') && (newData.val() === data.val() || auth.uid === $uid)"
+            },
+            "rejected": {
+              ".validate": "newData.val() === true && (data.val() === true || auth.uid === root.child('arenaRooms').child($code).child('host').val())"
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}
