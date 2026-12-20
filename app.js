@@ -55,9 +55,28 @@ function status(text, className = 'muted') {
   return note;
 }
 
-const hero = diagram(bank.find(item => item.name === 'メチルシクロヘキサン'));
-hero.style.maxWidth = '';
-byId('hero-molecule').append(hero);
+byId('guide').onclick = () => document.querySelector('dialog').showModal();
+
+const rounds = byId('rounds');
+const [minus, plus] = document.querySelectorAll('.stepper button');
+function updateLimits() {
+  minus.disabled = rounds.valueAsNumber <= Number(rounds.min);
+  plus.disabled = rounds.valueAsNumber >= Number(rounds.max);
+}
+minus.onclick = () => { rounds.stepDown(); updateLimits(); };
+plus.onclick = () => { rounds.stepUp(); updateLimits(); };
+rounds.addEventListener('input', updateLimits);
+updateLimits();
+
+const roles = document.querySelectorAll('.roles button');
+function chooseRole(id) {
+  for (const role of roles) {
+    const target = role.getAttribute('aria-controls');
+    role.setAttribute('aria-pressed', target === id);
+    byId(target).classList.toggle('inactive', target !== id);
+  }
+}
+for (const role of roles) role.onclick = () => chooseRole(role.getAttribute('aria-controls'));
 
 function rankTable(rows, ownId) {
   if (!rows.length) return element('p', '参加者が接続するとここに表示されます。', 'muted');
@@ -689,12 +708,14 @@ manualJoin.open = useManual;
 byId('room-code-input').disabled = !firebaseConfigured;
 shortJoin.hidden = !firebaseConfigured;
 byId('join-instructions').textContent = firebaseConfigured
-  ? 'ホストの画面にある5文字の参加コードを入力します。'
+  ? 'ホストの画面にある5文字のコードを入力します。'
   : 'ホストから届いた参加リンクで接続します。';
 if (firebaseConfigured) {
   byId('join-help').textContent = '参加者は5文字のコードを入力し、ホストが参加申請を承認します。';
 }
+chooseRole(incoming ? 'join-form' : 'host-form');
 if (incoming) {
+  byId('join-instructions').textContent = 'ニックネームを入力して参加してください。';
   byId('invite-input').value = location.href;
   byId('nickname').focus();
 }

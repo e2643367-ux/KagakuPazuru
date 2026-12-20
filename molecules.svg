@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 240" fill="none">
+  <defs>
+    <radialGradient id="mint" cx=".32" cy=".23" r=".8">
+      <stop stop-color="#eeffff"/><stop offset=".16" stop-color="#8affee"/><stop offset=".49" stop-color="#1be3c4"/><stop offset=".86" stop-color="#04777f"/><stop offset="1" stop-color="#20ccce"/>
+    </radialGradient>
+    <radialGradient id="violet" cx=".32" cy=".23" r=".8">
+      <stop stop-color="#fffaff"/><stop offset=".18" stop-color="#d4bdff"/><stop offset=".5" stop-color="#9e70ff"/><stop offset=".86" stop-color="#4b2cad"/><stop offset="1" stop-color="#9965ff"/>
+    </radialGradient>
+    <radialGradient id="ice" cx=".33" cy=".24" r=".78">
+      <stop stop-color="white"/><stop offset=".32" stop-color="#daedff"/><stop offset=".89" stop-color="#61769e"/><stop offset="1" stop-color="#adbeea"/>
+    </radialGradient>
+    <linearGradient id="bar" x2="0" y2="1">
+      <stop stop-color="#516486"/><stop offset=".28" stop-color="#d3e4ff"/><stop offset=".8" stop-color="#374668"/><stop offset="1" stop-color="#6884af"/>
+    </linearGradient>
+    <rect id="bond" y="-6" width="100" height="12" fill="url(#bar)"/>
+    <path id="star" fill="currentColor" d="M0-8Q1-1 7 0Q1 1 0 8Q-1 1-7 0Q-1-1 0-8"/>
+  </defs>
+  <g transform="translate(145 121) rotate(-18)">
+    <circle cx="44" cy="-55" r="16" fill="url(#ice)"/>
+    <use href="#bond" transform="rotate(-52) scale(.69 .8)"/>
+    <use href="#bond" transform="rotate(-123) scale(.87 1)"/>
+    <use href="#bond" transform="rotate(148) scale(.96 1)"/>
+    <circle r="42" fill="url(#mint)"/>
+    <circle cx="-47" cy="-73" r="21" fill="url(#ice)"/>
+    <circle cx="-81" cy="51" r="24" fill="url(#ice)"/>
+    <use href="#bond" transform="rotate(44) translate(30) scale(.65 1.15)"/>
+    <circle cx="68" cy="66" r="27" fill="url(#ice)"/>
+  </g>
+  <g transform="translate(887 142) rotate(-26)">
+    <use href="#bond" transform="rotate(-118) scale(.8 .9)"/>
+    <circle cx="-38" cy="-70" r="18" fill="url(#ice)"/>
+    <use href="#bond" transform="rotate(169) scale(.85 1)"/>
+    <circle cx="-83" cy="16" r="22" fill="url(#ice)"/>
+    <use href="#bond"/>
+    <g transform="translate(100)">
+      <use href="#bond" transform="rotate(-79) scale(.71 .9)"/>
+      <circle cx="14" cy="-70" r="18" fill="url(#ice)"/>
+      <use href="#bond" transform="rotate(13) scale(.76 .9)"/>
+      <circle cx="74" cy="17" r="19" fill="url(#ice)"/>
+      <circle r="35" fill="url(#violet)"/>
+      <use href="#bond" transform="rotate(78) translate(26) scale(.55 1)"/>
+      <circle cx="17" cy="80" r="22" fill="url(#ice)"/>
+    </g>
+    <circle r="39" fill="url(#violet)"/>
+    <use href="#bond" transform="rotate(93) translate(29) scale(.46 1.1)"/>
+    <circle cx="-4" cy="73" r="25" fill="url(#ice)"/>
+  </g>
+  <g color="#56ecd9"><use href="#star" x="46" y="95"/><use href="#star" x="258" y="68"/><circle cx="167" cy="204" r="3" fill="currentColor"/><circle cx="280" cy="134" r="2" fill="currentColor"/></g>
+  <g color="#bc9aff"><use href="#star" x="821" y="52"/><use href="#star" x="1040" y="209"/><circle cx="790" cy="128" r="3" fill="currentColor"/><circle cx="1047" cy="55" r="3" fill="currentColor"/></g>
+</svg>
