@@ -1,4 +1,4 @@
-import { bank, equivalent, formula, graph, normalizeFormula } from './chemistry.js';
+import { bank, equivalent, formula, graph, hydrocarbons, normalizeFormula } from './chemistry.js';
 import { button, diagram, editor, element } from './board.js';
 import { createRoom, firebaseConfigured, isRoomCode, requestJoin, roomLifetime } from './firebase-signaling.js';
 import { decode, encode, inviteCode, newPeer, receive, send, signal } from './lan.js';
@@ -119,10 +119,10 @@ function startClock(label, progress, getRemaining) {
   clock = setInterval(refresh, 150);
 }
 
-function hostGame(roundCount, seconds, mode) {
+function hostGame(roundCount, seconds, mode, pool) {
   const players = new Map();
   const invites = new Map();
-  const questions = [...bank];
+  const questions = [...pool];
   for (let i = questions.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [questions[i], questions[j]] = [questions[j], questions[i]];
@@ -200,7 +200,7 @@ function hostGame(roundCount, seconds, mode) {
     const question = questions[round];
     const build = roundType() === 'build';
     if (build && !graph(message.answer)) {
-      send(player.channel, { kind: 'feedback', round, text: 'すべての原子を結合し、原子の結合数を確認してください。' });
+      send(player.channel, { kind: 'feedback', round, text: 'すべての原子をつなぎ、結合の本数を確認してください。二重結合は2本、三重結合は3本として数えます。' });
       return;
     }
     if (build ? !equivalent(message.answer, question) : normalizeFormula(message.answer) !== formula(question)) {
@@ -464,7 +464,7 @@ function hostGame(roundCount, seconds, mode) {
     const question = questions[round];
     if (roundType() === 'formula') {
       prompt.append(diagram(question));
-      block.append(element('p', '炭素の残りの結合は水素で埋まります。OHの水素も数えます。', 'muted'));
+      block.append(element('p', '二重結合は2本、三重結合は3本です。炭素の残りの結合と、OHの水素を数えます。', 'muted'));
     } else {
       prompt.append(element('div', question.name, 'prompt-name'));
     }
@@ -560,6 +560,7 @@ async function clientGame(name, code, useFirebase = false) {
   let ranking;
   let feedback;
   let controls;
+  let lockBoard;
   let clientEndAt;
   let disconnected = false;
   let connectionTimer;
@@ -574,6 +575,7 @@ async function clientGame(name, code, useFirebase = false) {
     clearTimeout(connectionTimer);
     stopClock();
     for (const control of controls || []) control.disabled = true;
+    lockBoard?.();
     const note = status('ホストとの接続が切れました。', 'error');
     if (state?.phase === 'final' || state?.phase === 'review' || state?.phase === 'play') match.prepend(note);
     else if (state?.phase === 'lobby') lobby.prepend(note);
@@ -607,7 +609,10 @@ async function clientGame(name, code, useFirebase = false) {
       if (state.phase === 'play') {
         if (changed) paintRound();
         ranking.replaceChildren(rankTable(state.rows, playerId));
-        if (state.solved) for (const control of controls) control.disabled = true;
+        if (state.solved) {
+          for (const control of controls) control.disabled = true;
+          lockBoard?.();
+        }
       }
     });
   });
@@ -621,6 +626,7 @@ async function clientGame(name, code, useFirebase = false) {
     const progress = element('progress', undefined, 'progress');
     progress.max = state.duration;
     let value;
+    lockBoard = null;
     if (state.mode === 'formula') {
       const label = element('label', '分子式');
       const input = element('input');
@@ -637,6 +643,7 @@ async function clientGame(name, code, useFirebase = false) {
       const board = editor();
       form.append(board.root);
       value = board.value;
+      lockBoard = board.lock;
     }
     const submit = element('button', '答えを送信', 'primary');
     submit.type = 'submit';
@@ -695,9 +702,34 @@ function playerLobby(state, id) {
   return players;
 }
 
+byId('open-practice').addEventListener('click', () => {
+  const emptyHint = '炭素を置くと分子式が表示されます。';
+  const result = status(emptyHint, 'practice-result');
+  const byFormula = new Map();
+  for (const question of bank) {
+    const key = formula(question);
+    if (!byFormula.has(key)) byFormula.set(key, []);
+    byFormula.get(key).push(question);
+  }
+  const board = editor({
+    onChange(structure) {
+      const molecularFormula = formula(structure);
+      const known = byFormula.get(molecularFormula)?.find(question => equivalent(structure, question));
+      const text = molecularFormula
+        ? [known?.name, chemicalText(molecularFormula)].filter(Boolean).join('　')
+        : structure.nodes.length ? '原子をすべてつなぐと分子式が表示されます。' : emptyHint;
+      if (result.textContent !== text) result.textContent = text;
+    },
+  });
+  const workspace = element('div', undefined, 'card practice-board');
+  workspace.append(result, board.root);
+  show(match, title('練習', '自由に分子を組み立てる', homeLink()), workspace);
+});
+
 byId('host-form').addEventListener('submit', event => {
   event.preventDefault();
-  hostGame(Number(byId('rounds').value), Number(byId('seconds').value), byId('mode').value);
+  const pool = byId('scope').value === 'all' ? bank : hydrocarbons;
+  hostGame(Number(byId('rounds').value), Number(byId('seconds').value), byId('mode').value, pool);
 });
 
 const incoming = new URLSearchParams(location.hash.slice(1)).get('join');

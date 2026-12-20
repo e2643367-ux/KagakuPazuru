@@ -25,6 +25,7 @@
       <p class="eyebrow">CHEMISTRY PUZZLE</p>
       <h1>分子<span>アリーナ</span></h1>
       <p>分子式を読み解き、構造を組み立てる。<br>みんなで競う化学パズル。</p>
+      <button id="open-practice" class="practice-link" type="button">ひとりで練習する</button>
     </div>
     <div class="roles" role="group" aria-label="役割を選ぶ">
       <button aria-controls="host-form" aria-pressed="true">部屋を作る</button>
@@ -44,6 +45,7 @@
           <label>制限時間<select id="seconds"><option value="30">30秒</option><option value="60" selected>60秒</option><option value="90">90秒</option><option value="120">120秒</option></select></label>
         </div>
         <label>出題モード<select id="mode"><option value="mixed">分子式と構造を交互に</option><option value="formula">分子式を当てる</option><option value="build">名前から構造を作る</option></select></label>
+        <label>出題範囲<select id="scope"><option value="hydrocarbons">炭化水素</option><option value="all">炭化水素・ハロゲン化合物・アルコール</option></select></label>
         <button class="primary" type="submit">ホストとして始める <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
       </form>
       <form id="join-form" class="card">
