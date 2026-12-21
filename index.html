@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#080f20">
 <title>分子アリーナ | 化学パズル対戦</title>
+<script src="./theme.js"></script>
 <link rel="stylesheet" href="./style.css">
 <script type="module" src="./app.js"></script>
 </head>
@@ -12,7 +13,8 @@
 <header class="top">
   <a class="brand" href="./"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="11" ry="4.4"/><ellipse cx="12" cy="12" rx="11" ry="4.4" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.4" transform="rotate(-60 12 12)"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>分子アリーナ</a>
   <span class="online"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a16 16 0 0 1 20 0M5.5 12a10.5 10.5 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 20h.01"/></svg>Wi-Fi 対戦</span>
-  <button id="guide"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M9.2 9a2.85 2.85 0 1 1 4.1 2.6Q12 12.3 12 14M12 17h.01"/></svg>遊び方</button>
+  <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false">ダークモード</button>
+  <button id="guide" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M9.2 9a2.85 2.85 0 1 1 4.1 2.6Q12 12.3 12 14M12 17h.01"/></svg>遊び方</button>
 </header>
 <dialog aria-labelledby="guide-title">
   <h2 id="guide-title">遊び方・接続について</h2>
@@ -44,9 +46,12 @@
           </div>
           <label>制限時間<select id="seconds"><option value="30">30秒</option><option value="60" selected>60秒</option><option value="90">90秒</option><option value="120">120秒</option></select></label>
         </div>
-        <label>出題モード<select id="mode"><option value="mixed">分子式と構造を交互に</option><option value="formula">分子式を当てる</option><option value="build">名前から構造を作る</option></select></label>
+        <label>出題モード<select id="mode"></select></label>
         <label>出題範囲<select id="scope"><option value="hydrocarbons">炭化水素</option><option value="all">炭化水素・ハロゲン化合物・アルコール</option></select></label>
-        <button class="primary" type="submit">ホストとして始める <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        <label>難易度<select id="level"></select></label>
+        <button class="primary" type="submit" value="host">ホストとして始める <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        <button type="submit" value="solo">ひとりで練習</button>
+        <p id="host-status" role="status" hidden></p>
       </form>
       <form id="join-form" class="card">
         <div class="role"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h8q4 0 5 5l1 6q0 4-3.5 2L15 16H9l-3.5 3Q2 21 2 17l1-6q1-5 5-5ZM6 11h4m-2-2v4m7-1h.15m2-2h.15"/></svg><div><h2>部屋に参加する</h2><p id="join-instructions">ホストから届いた参加リンクを使います。</p></div></div>
@@ -60,6 +65,10 @@
         <p id="join-error" role="alert" class="error" hidden></p>
       </form>
     </div>
+    <details class="generation-options card">
+      <summary>出題範囲と問題数の設定</summary>
+      <div id="generation-settings" class="stack"></div>
+    </details>
     <p class="info"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a16 16 0 0 1 20 0M5.5 12a10.5 10.5 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 20h.01"/></svg>同じWi-Fiに接続<span></span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1q0-5 7-5t7 5v1M16 5q5 3 0 6m2 4q4 0 4 5"/></svg>最大20人まで参加可能</p>
   </section>
   <section id="lobby" hidden></section>
