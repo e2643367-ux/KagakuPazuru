@@ -1,5 +1,10 @@
-import { bank, equivalent, formula, graph, hydrocarbons, normalizeFormula } from './chemistry.js';
-import { button, diagram, editor, element } from './board.js';
+import { categories, hasStereo } from './molecular-engine.js';
+import { drawingModes, formulaPrompt, judge, typeLabels } from './quiz.js';
+import { levelHistory, record, runWorker, setupSettings } from './settings.js';
+import { diagram, editor } from './molecular-board.js';
+
+import { bank, equivalent, formula, graph, normalizeFormula } from './chemistry.js';
+import { button, diagram as gridDiagram, editor as gridEditor, element } from './board.js';
 import { createRoom, firebaseConfigured, isRoomCode, requestJoin, roomLifetime } from './firebase-signaling.js';
 import { decode, encode, inviteCode, newPeer, receive, send, signal } from './lan.js';
 
@@ -8,7 +13,25 @@ const home = byId('home');
 const lobby = byId('lobby');
 const match = byId('match');
 const parts = [home, lobby, match];
-const typeLabels = { formula: '分子式を当てる', build: '名前から構造を作る' };
+const settingsUI = setupSettings(byId('level'), byId('generation-settings'));
+for (const [key, label] of Object.entries(typeLabels)) {
+  const option = element('option', label);
+  option.value = key;
+  byId('mode').append(option);
+}
+const scope = byId('scope');
+const modeInput = byId('mode');
+const classicModes = ['mixed', 'formula', 'build'];
+function updateScope() {
+  const classic = classicModes.includes(modeInput.value);
+  if (!classic) scope.value = 'hydrocarbons';
+  scope.querySelector('[value="all"]').disabled = !classic;
+  byId('level').closest('label').hidden = scope.value === 'all';
+  byId('generation-settings').closest('details').hidden = scope.value === 'all';
+}
+scope.addEventListener('change', updateScope);
+modeInput.addEventListener('change', updateScope);
+updateScope();
 const back = () => { location.href = location.pathname; };
 const homeLink = () => button('ホームに戻る', back);
 function show(section, ...children) {
@@ -119,14 +142,13 @@ function startClock(label, progress, getRemaining) {
   clock = setInterval(refresh, 150);
 }
 
-function hostGame(roundCount, seconds, mode, pool) {
+function hostGame(questions, seconds, level, settings, solo, requestedCount) {
+  const roundCount = questions.length;
   const players = new Map();
   const invites = new Map();
-  const questions = [...pool];
-  for (let i = questions.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [questions[i], questions[j]] = [questions[j], questions[i]];
-  }
+  const self = solo ? { id: 'solo', name: 'あなた', online: true, correct: 0, score: 0 } : null;
+  if (self) players.set(self.id, self);
+  let soloEntry;
   let phase = 'lobby';
   let round = -1;
   let endAt = 0;
@@ -142,14 +164,22 @@ function hostGame(roundCount, seconds, mode, pool) {
   const standings = () => [...players.values()]
     .map(({ id, name, score, correct, online }) => ({ id, name, score, correct, online }))
     .sort((a, b) => b.score - a.score || b.correct - a.correct || a.name.localeCompare(b.name, 'ja'));
-  const roundType = () => mode === 'mixed' ? (round % 2 === 0 ? 'formula' : 'build') : mode;
   const remaining = () => Math.max(0, endAt - Date.now());
-  const solution = () => ({ ...questions[round], formula: formula(questions[round]) });
+  const current = () => questions[round];
+  const roundType = () => current()?.type;
+  const solution = () => {
+    const { structure, names, formula, categories, dbe, type, total, legacy } = current();
+    const reveal = { structure, names, formula, categories, dbe, type, total, legacy };
+    return legacy ? { ...structure, ...reveal } : reveal;
+  };
 
   function snapshot(player) {
     return {
       kind: 'state', phase, round, roundCount, mode: roundType(), duration, remaining: remaining(), rows: standings(),
       solved: player.solved, reveal: phase === 'review' || phase === 'final' ? solution() : null,
+      stereo: roundType() === 'build' && !current().legacy && hasStereo(current().structure),
+      legacy: current()?.legacy,
+      found: player.found?.size, total: current()?.total,
     };
   }
   function broadcast() {
@@ -191,27 +221,31 @@ function hostGame(roundCount, seconds, mode, pool) {
 
   function handleAnswer(player, message) {
     if (phase !== 'play' || message.round !== round || remaining() === 0 || player.solved) return;
+    function reply(text) {
+      if (player === self) soloEntry.feedback.textContent = text;
+      else send(player.channel, { kind: 'feedback', round, text });
+    }
     const now = Date.now();
     if (now - player.lastAttempt < 220) {
-      send(player.channel, { kind: 'feedback', round, text: '少し待ってからもう一度送信してください。' });
+      reply('少し待ってからもう一度送信してください。');
       return;
     }
     player.lastAttempt = now;
-    const question = questions[round];
-    const build = roundType() === 'build';
-    if (build && !graph(message.answer)) {
-      send(player.channel, { kind: 'feedback', round, text: 'すべての原子をつなぎ、結合の本数を確認してください。二重結合は2本、三重結合は3本として数えます。' });
-      return;
-    }
-    if (build ? !equivalent(message.answer, question) : normalizeFormula(message.answer) !== formula(question)) {
-      send(player.channel, { kind: 'feedback', round, text: 'もう一度考えてみましょう。時間内は再回答できます。' });
+    const question = current();
+    const result = question.legacy ? judgeGrid(question, message.answer) : judge(question, message.answer, player.found, settings.aliases);
+    if (!result.correct) {
+      player.misses++;
+      reply(result.hint);
       return;
     }
     const points = 100 + Math.floor(50 * remaining() / duration);
+    if (result.id) player.found.add(result.id);
     player.score += points;
-    player.correct++;
-    player.solved = true;
-    send(player.channel, { kind: 'feedback', round, text: `正解！ +${points}点` });
+    player.solved = result.complete;
+    if (result.complete) player.correct++;
+    const progress = result.id ? `（${player.found.size} / ${current().total}構造）` : '';
+    reply(`正解！ +${points}点${progress}`);
+    if (player === self) soloEntry.update(snapshot(player));
     updateMatch();
     broadcast();
     finishIfSolved();
@@ -436,7 +470,8 @@ function hostGame(roundCount, seconds, mode, pool) {
       beginRound();
     }, 'primary dark');
     layout.append(contacts, dashboard);
-    show(lobby, title('対戦ロビー', `ホスト画面 / 全${roundCount}ラウンド / 1問${seconds}秒`, start), layout);
+    const notice = roundCount < requestedCount ? status(`設定範囲で生成できた${roundCount}問で対戦します。`) : '';
+    show(lobby, title('対戦ロビー', `ホスト画面 / 全${roundCount}ラウンド / 1問${seconds}秒`, start), notice, layout);
     updateLobby();
     if (firebaseConfigured) showFirebaseLobby(contacts);
   }
@@ -448,6 +483,8 @@ function hostGame(roundCount, seconds, mode, pool) {
     for (const player of players.values()) {
       player.solved = false;
       player.lastAttempt = 0;
+      player.found = new Set();
+      player.misses = 0;
     }
     paintRound();
     broadcast();
@@ -461,14 +498,26 @@ function hostGame(roundCount, seconds, mode, pool) {
     progress.max = duration;
     block.append(progress);
     const prompt = element('div', undefined, 'prompt');
-    const question = questions[round];
-    if (roundType() === 'formula') {
-      prompt.append(diagram(question));
-      block.append(element('p', '二重結合は2本、三重結合は3本です。炭素の残りの結合と、OHの水素を数えます。', 'muted'));
+    const question = current();
+    if (roundType() === 'build') {
+      prompt.append(element('div', question.names.ja, 'prompt-name'));
+    } else if (formulaPrompt(roundType(), round)) {
+      prompt.append(element('div', chemicalText(question.formula), 'prompt-name'));
     } else {
-      prompt.append(element('div', question.name, 'prompt-name'));
+      prompt.append((question.legacy ? gridDiagram : diagram)(question.structure));
+      if (roundType() === 'formula') {
+        block.append(element('p', question.legacy ? '二重結合は2本、三重結合は3本です。炭素の残りの結合と、OHの水素を数えます。' : '炭素の残りの結合は水素で埋まります。', 'muted'));
+      }
     }
-    block.append(prompt, button('このラウンドを締め切る', closeRound));
+    block.append(prompt);
+    if (solo) {
+      soloEntry = answerEntry(snapshot(self), answer => handleAnswer(self, { round, answer }));
+      block.append(soloEntry.form);
+      if (round === 0 && roundCount < requestedCount) {
+        block.append(status(`設定範囲で生成できた${roundCount}問で練習します。`));
+      }
+    }
+    block.append(button('このラウンドを締め切る', closeRound));
     const ranking = card('途中経過');
     const tally = element('p');
     tally.id = 'host-tally';
@@ -477,7 +526,7 @@ function hostGame(roundCount, seconds, mode, pool) {
     ranking.append(tally, rankings);
     const layout = element('div', undefined, 'match-grid');
     layout.append(block, ranking);
-    show(match, title(`ラウンド ${round + 1} / ${roundCount}`, 'ホスト画面', timer), layout);
+    show(match, title(`ラウンド ${round + 1} / ${roundCount}`, solo ? 'ひとりで練習' : 'ホスト画面', timer), layout);
     startClock(timer, progress, remaining);
     updateMatch();
   }
@@ -488,6 +537,7 @@ function hostGame(roundCount, seconds, mode, pool) {
     clearTimeout(nextTimer);
     stopClock();
     phase = round + 1 === roundCount ? 'final' : 'review';
+    if (!current().legacy) record(level, current(), [...players.values()].reduce((sum, player) => sum + player.misses + Number(!player.solved), 0));
     paintResults();
     broadcast();
   }
@@ -496,7 +546,8 @@ function hostGame(roundCount, seconds, mode, pool) {
     const next = phase === 'final' ? homeLink() : button('次のラウンドへ', beginRound, 'primary');
     showResults(snapshot({ solved: false }), null, next);
   }
-  showLobby();
+  if (solo) beginRound();
+  else showLobby();
 }
 
 function showResults(state, ownId, action) {
@@ -506,9 +557,20 @@ function showResults(state, ownId, action) {
   ranking.append(rankTable(state.rows, ownId));
   const answer = card('正解');
   const solution = state.reveal;
-  answer.append(element('p', solution.name), element('h3', chemicalText(solution.formula), 'result-title'));
+  if (solution.names) {
+    answer.append(element('p', [solution.names.ja, solution.names.en].filter(Boolean).join(' / ')));
+    if (solution.names.aliases.length) answer.append(element('p', solution.names.aliases.join('・'), 'muted'));
+  } else if (solution.name) {
+    answer.append(element('p', solution.name));
+  }
+  answer.append(element('h3', chemicalText(solution.formula), 'result-title'));
+  if (solution.type === 'classify') answer.append(element('p', solution.categories.map(kind => categories[kind]).join('・')));
+  if (solution.type === 'dbe') answer.append(element('p', `不飽和度 ${solution.dbe}`));
+  if (solution.type === 'isomers') answer.append(element('p', `設定範囲の構造異性体 ${solution.total}種（下図は一例）`));
+  if (solution.type === 'formulaBuild') answer.append(element('p', '正解の一例'));
   const picture = element('div', undefined, 'prompt');
-  picture.append(diagram(solution));
+  if (solution.legacy || !solution.structure) picture.append(gridDiagram(solution.structure ?? solution));
+  else picture.append(diagram(solution.structure));
   answer.append(picture);
   const layout = element('div', undefined, 'match-grid');
   layout.append(ranking, answer);
@@ -518,6 +580,79 @@ function showResults(state, ownId, action) {
 
 function chemicalText(text) {
   return text.replace(/\d/g, number => '₀₁₂₃₄₅₆₇₈₉'[Number(number)]);
+}
+
+function answerEntry(state, submit) {
+  const form = element('form', undefined, 'answer-form');
+  const feedback = status('');
+  const progress = state.mode === 'isomers' ? status('') : null;
+  let value;
+  let freezeBoard;
+  if (drawingModes.includes(state.mode)) {
+    const grid = state.legacy || !Object.hasOwn(state, 'stereo');
+    const board = grid ? gridEditor() : editor({ stereo: state.stereo });
+    freezeBoard = () => {
+      board.lock?.();
+      board.root.inert = true;
+    };
+    form.append(board.root);
+    value = board.value;
+  } else if (state.mode === 'classify') {
+    const group = element('fieldset', undefined, 'weight-card');
+    group.append(element('legend', '当てはまる分類を選ぶ'));
+    const list = element('div', undefined, 'settings');
+    for (const [key, category] of Object.entries(categories)) {
+      const label = element('label', undefined, 'check-label');
+      const input = element('input');
+      input.type = 'checkbox';
+      input.value = key;
+      label.append(input, element('span', category));
+      list.append(label);
+    }
+    group.append(list);
+    form.append(group);
+    value = () => [...group.querySelectorAll(':checked')].map(input => input.value);
+  } else {
+    const definition = {
+      formula: ['分子式', '例：C4H10', 40],
+      naming: ['化合物名（日本語・英語）', '例：2-メチルプロパン', 200],
+      dbe: ['不飽和度', '例：1', 2],
+    }[state.mode];
+    const label = element('label', definition[0]);
+    const input = element('input');
+    input.placeholder = definition[1];
+    input.maxLength = definition[2];
+    if (state.mode === 'dbe') {
+      input.inputMode = 'numeric';
+      input.pattern = '[0-9]{1,2}';
+    }
+    input.required = true;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.setAttribute('autocapitalize', 'off');
+    label.append(input);
+    form.append(label);
+    value = () => input.value;
+  }
+  const sendAnswer = element('button', '答えを送信', 'primary');
+  sendAnswer.type = 'submit';
+  if (progress) form.append(progress);
+  form.append(sendAnswer, feedback);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    submit(value());
+  });
+  const controls = [...form.querySelectorAll('button[type=submit],input')];
+  function disable() {
+    for (const control of controls) control.disabled = true;
+    freezeBoard?.();
+  }
+  function update(next) {
+    if (next.solved) disable();
+    if (progress) progress.textContent = `発見 ${next.found ?? 0} / ${next.total}構造（設定範囲内）`;
+  }
+  update(state);
+  return { form, feedback, update, disable };
 }
 
 function waitForOffer(join) {
@@ -558,9 +693,7 @@ async function clientGame(name, code, useFirebase = false) {
   let channel;
   let state;
   let ranking;
-  let feedback;
-  let controls;
-  let lockBoard;
+  let responseEntry;
   let clientEndAt;
   let disconnected = false;
   let connectionTimer;
@@ -574,8 +707,7 @@ async function clientGame(name, code, useFirebase = false) {
     disconnected = true;
     clearTimeout(connectionTimer);
     stopClock();
-    for (const control of controls || []) control.disabled = true;
-    lockBoard?.();
+    responseEntry?.disable();
     const note = status('ホストとの接続が切れました。', 'error');
     if (state?.phase === 'final' || state?.phase === 'review' || state?.phase === 'play') match.prepend(note);
     else if (state?.phase === 'lobby') lobby.prepend(note);
@@ -590,8 +722,8 @@ async function clientGame(name, code, useFirebase = false) {
     });
     channel.addEventListener('close', stopConnection);
     receive(channel, message => {
-      if (message.kind === 'feedback' && message.round === state?.round && feedback) {
-        feedback.textContent = message.text;
+      if (message.kind === 'feedback' && message.round === state?.round && responseEntry) {
+        responseEntry.feedback.textContent = message.text;
         return;
       }
       if (message.kind !== 'state' || !Array.isArray(message.rows)) return;
@@ -603,16 +735,13 @@ async function clientGame(name, code, useFirebase = false) {
       }
       if (state.phase === 'review' || state.phase === 'final') {
         showResults(state, playerId, state.phase === 'final' ? homeLink() : element('span', '次のラウンドを待っています', 'chip'));
-        feedback = null;
+        responseEntry = null;
         return;
       }
       if (state.phase === 'play') {
         if (changed) paintRound();
         ranking.replaceChildren(rankTable(state.rows, playerId));
-        if (state.solved) {
-          for (const control of controls) control.disabled = true;
-          lockBoard?.();
-        }
+        responseEntry.update(state);
       }
     });
   });
@@ -622,44 +751,17 @@ async function clientGame(name, code, useFirebase = false) {
     const timer = element('span', '', 'timer');
     const entry = card(typeLabels[state.mode]);
     entry.append(element('p', 'お題はホストの画面に表示されています。'));
-    const form = element('form');
     const progress = element('progress', undefined, 'progress');
     progress.max = state.duration;
-    let value;
-    lockBoard = null;
-    if (state.mode === 'formula') {
-      const label = element('label', '分子式');
-      const input = element('input');
-      input.placeholder = '例：C4H10';
-      input.maxLength = 40;
-      input.required = true;
-      input.autocomplete = 'off';
-      input.spellcheck = false;
-      input.setAttribute('autocapitalize', 'off');
-      label.append(input);
-      form.append(label);
-      value = () => input.value;
-    } else {
-      const board = editor();
-      form.append(board.root);
-      value = board.value;
-      lockBoard = board.lock;
-    }
-    const submit = element('button', '答えを送信', 'primary');
-    submit.type = 'submit';
-    feedback = status('');
-    form.append(submit, feedback);
-    controls = [...form.querySelectorAll('button[type=submit],input')];
-    form.addEventListener('submit', event => {
-      event.preventDefault();
+    responseEntry = answerEntry(state, answer => {
       if (state.phase !== 'play' || state.solved || disconnected) return;
       if (Date.now() >= clientEndAt) {
-        feedback.textContent = '回答時間が終了しました。';
+        responseEntry.feedback.textContent = '回答時間が終了しました。';
         return;
       }
-      if (!send(channel, { kind: 'answer', round: state.round, answer: value() })) stopConnection();
+      if (!send(channel, { kind: 'answer', round: state.round, answer })) stopConnection();
     });
-    entry.append(progress, form);
+    entry.append(progress, responseEntry.form);
     const scores = card('途中経過');
     ranking = element('div');
     scores.append(ranking);
@@ -711,7 +813,7 @@ byId('open-practice').addEventListener('click', () => {
     if (!byFormula.has(key)) byFormula.set(key, []);
     byFormula.get(key).push(question);
   }
-  const board = editor({
+  const board = gridEditor({
     onChange(structure) {
       const molecularFormula = formula(structure);
       const known = byFormula.get(molecularFormula)?.find(question => equivalent(structure, question));
@@ -726,10 +828,65 @@ byId('open-practice').addEventListener('click', () => {
   show(match, title('練習', '自由に分子を組み立てる', homeLink()), workspace);
 });
 
-byId('host-form').addEventListener('submit', event => {
+function gridQuestions(count, mode) {
+  const pool = [...bank];
+  for (let index = pool.length - 1; index > 0; index--) {
+    const other = Math.floor(Math.random() * (index + 1));
+    [pool[index], pool[other]] = [pool[other], pool[index]];
+  }
+  return pool.slice(0, count).map((structure, index) => ({
+    type: mode === 'mixed' ? (index % 2 ? 'build' : 'formula') : mode,
+    structure, legacy: true, formula: formula(structure), names: { ja: structure.name, aliases: [] },
+  }));
+}
+
+function judgeGrid(question, answer) {
+  const build = question.type === 'build';
+  if (build && !graph(answer)) {
+    return { hint: 'すべての原子をつなぎ、結合の本数を確認してください。二重結合は2本、三重結合は3本として数えます。' };
+  }
+  if (build ? equivalent(answer, question.structure) : normalizeFormula(answer) === question.formula) {
+    return { correct: true, complete: true };
+  }
+  return { hint: 'もう一度考えてみましょう。時間内は再回答できます。' };
+}
+
+byId('host-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const pool = byId('scope').value === 'all' ? bank : hydrocarbons;
-  hostGame(Number(byId('rounds').value), Number(byId('seconds').value), byId('mode').value, pool);
+  const report = byId('host-status');
+  report.hidden = false;
+  const useGrid = scope.value === 'all';
+  if (!useGrid && !settingsUI.valid()) {
+    report.textContent = '出題範囲の設定を確認してください。';
+    report.classList.add('error');
+    return;
+  }
+  const buttons = [...event.currentTarget.querySelectorAll('[type=submit]')];
+  const solo = event.submitter?.value === 'solo';
+  const count = Number(byId('rounds').value);
+  const seconds = Number(byId('seconds').value);
+  const mode = byId('mode').value;
+  const level = byId('level').value;
+  const settings = settingsUI.value();
+  for (const button of buttons) button.disabled = true;
+  report.classList.remove('error');
+  report.textContent = '問題を生成しています…';
+  try {
+    const questions = useGrid ? gridQuestions(count, mode)
+      : await runWorker({ kind: 'questions', mode, settings, count, history: levelHistory(level) });
+    if (!questions.length) {
+      report.textContent = 'この条件の問題を生成できませんでした。難易度や出題範囲を変更してください。';
+      report.classList.add('error');
+      return;
+    }
+    hostGame(questions, seconds, level, settings, solo, count);
+  } catch (error) {
+    console.error(error);
+    report.textContent = '問題生成に失敗しました。時間を置いてもう一度お試しください。';
+    report.classList.add('error');
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
 });
 
 const incoming = new URLSearchParams(location.hash.slice(1)).get('join');
